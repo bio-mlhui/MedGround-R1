@@ -44,7 +44,7 @@ _deps = [
     "accelerate>=1.2.1",
     "bitsandbytes>=0.43.0",
     "black>=24.4.2",
-    "datasets>=3.2.0",
+    "datasets>=3.2.0,<4",
     "deepspeed==0.15.4",
     "distilabel[vllm,ray,openai]>=1.5.2",
     "einops>=0.8.0",
@@ -61,11 +61,15 @@ _deps = [
     "safetensors>=0.3.3",
     "sentencepiece>=0.1.99",
     "torch>=2.5.1",
-    "transformers @ git+https://github.com/huggingface/transformers.git@main",
-    "trl @ git+https://github.com/huggingface/trl.git@main",
+    "transformers==4.49.0",
+    "trl==0.15.2",
     "vllm==0.6.6.post1",
     "wandb>=0.19.1",
     "pillow",
+    "torchvision",
+    "qwen-vl-utils==0.0.14",
+    "pyyaml",
+    "filelock",
 ]
 
 # this is a lookup table with items like:
@@ -86,7 +90,7 @@ extras["tests"] = deps_list("pytest", "parameterized")
 extras["torch"] = deps_list("torch")
 extras["quality"] = deps_list("black", "isort", "flake8")
 # extras["eval"] = deps_list("lighteval", "math-verify")
-extras["eval"] = deps_list("math-verify")
+extras["eval"] = deps_list("math-verify", "qwen-vl-utils")
 extras["dev"] = extras["quality"] + extras["tests"] + extras["eval"]
 
 # core dependencies shared across the whole project - keep this to a bare minimum :)
@@ -102,6 +106,10 @@ install_requires = [
     deps["packaging"],  # utilities from PyPA to e.g., compare versions
     deps["safetensors"],
     deps["sentencepiece"],
+    deps["pillow"],
+    deps["torchvision"],
+    deps["pyyaml"],
+    deps["filelock"],
     deps["transformers"],
     deps["trl"],
 ]

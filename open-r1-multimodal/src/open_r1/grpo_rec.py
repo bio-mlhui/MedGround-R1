@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # Copyright 2025 The HuggingFace Team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,73 +13,69 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# import debugpy
-# try:
-#     # 5678 is the default attach port in the VS Code debug configurations. Unless a host and port are specified, host defaults to 127.0.0.1
-#     debugpy.listen(("localhost", 9501))
-#     print("Waiting for debugger attach")
-#     debugpy.wait_for_client()
-# except Exception as e:
-#     pass
-
+import json
+import math
 import os
+import random
 import re
-from datetime import datetime
 from dataclasses import dataclass, field
-from typing import Optional
 
+import torch
+import yaml
 from PIL import Image
 from torch.utils.data import Dataset
-from transformers import Qwen2VLForConditionalGeneration
-
-from math_verify import parse, verify
-from open_r1.trainer import Qwen2VLGRPOTrainer
-from trl import GRPOConfig, GRPOTrainer, ModelConfig, ScriptArguments, TrlParser, get_peft_config
-from transformers import TrainingArguments
-import yaml
-import json
-import random
-import math
 
 # ----------------------- Fix the flash attention bug in the current version of transformers -----------------------
-from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLVisionFlashAttention2, apply_rotary_pos_emb_flashatt, flash_attn_varlen_func
-import torch
-from typing import Tuple
-def custom_forward(
-        self,
-        hidden_states: torch.Tensor,
-        cu_seqlens: torch.Tensor,
-        rotary_pos_emb: Optional[torch.Tensor] = None,
-        position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
-    ) -> torch.Tensor:
-        seq_length = hidden_states.shape[0]
-        q, k, v = self.qkv(hidden_states).reshape(seq_length, 3, self.num_heads, -1).permute(1, 0, 2, 3).unbind(0)
-        # print(111, 222, 333, 444, 555, 666, 777, 888, 999)
-        if position_embeddings is None:
-            logger.warning_once(
-                "The attention layers in this model are transitioning from computing the RoPE embeddings internally "
-                "through `rotary_pos_emb` (2D tensor of RoPE theta values), to using externally computed "
-                "`position_embeddings` (Tuple of tensors, containing cos and sin). In v4.54 `rotary_pos_emb` will be "
-                "removed and `position_embeddings` will be mandatory."
-            )
-            emb = torch.cat((rotary_pos_emb, rotary_pos_emb), dim=-1)
-            cos = emb.cos().float()
-            sin = emb.sin().float()
-        else:
-            cos, sin = position_embeddings
-            # Add this
-            cos = cos.to(torch.float)
-            sin = sin.to(torch.float)
-        q, k = apply_rotary_pos_emb_flashatt(q.unsqueeze(0), k.unsqueeze(0), cos, sin)
-        q = q.squeeze(0)
-        k = k.squeeze(0)
+from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import (
+    Qwen2_5_VLVisionFlashAttention2,
+    apply_rotary_pos_emb_flashatt,
+    flash_attn_varlen_func,
+)
+from transformers.utils import logging
+from trl import GRPOConfig, ModelConfig, ScriptArguments, TrlParser, get_peft_config
 
-        max_seqlen = (cu_seqlens[1:] - cu_seqlens[:-1]).max().item()
-        attn_output = flash_attn_varlen_func(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen).reshape(
-            seq_length, -1
+from open_r1.grounding import QUESTION_TEMPLATE, completion_text, extract_box, iou
+from open_r1.medclip_reward import medclip_reward
+from open_r1.trainer import Qwen2VLGRPOTrainer
+
+logger = logging.get_logger(__name__)
+
+
+def custom_forward(
+    self,
+    hidden_states: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    rotary_pos_emb: torch.Tensor | None = None,
+    position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> torch.Tensor:
+    seq_length = hidden_states.shape[0]
+    q, k, v = self.qkv(hidden_states).reshape(seq_length, 3, self.num_heads, -1).permute(1, 0, 2, 3).unbind(0)
+    if position_embeddings is None:
+        logger.warning_once(
+            "The attention layers in this model are transitioning from computing the RoPE embeddings internally "
+            "through `rotary_pos_emb` (2D tensor of RoPE theta values), to using externally computed "
+            "`position_embeddings` (Tuple of tensors, containing cos and sin). In v4.54 `rotary_pos_emb` will be "
+            "removed and `position_embeddings` will be mandatory."
         )
-        attn_output = self.proj(attn_output)
-        return attn_output
+        emb = torch.cat((rotary_pos_emb, rotary_pos_emb), dim=-1)
+        cos = emb.cos().float()
+        sin = emb.sin().float()
+    else:
+        cos, sin = position_embeddings
+        # Add this
+        cos = cos.to(torch.float)
+        sin = sin.to(torch.float)
+    q, k = apply_rotary_pos_emb_flashatt(q.unsqueeze(0), k.unsqueeze(0), cos, sin)
+    q = q.squeeze(0)
+    k = k.squeeze(0)
+
+    max_seqlen = (cu_seqlens[1:] - cu_seqlens[:-1]).max().item()
+    attn_output = flash_attn_varlen_func(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen).reshape(
+        seq_length, -1
+    )
+    attn_output = self.proj(attn_output)
+    return attn_output
+
 
 Qwen2_5_VLVisionFlashAttention2.forward = custom_forward
 
@@ -91,255 +88,101 @@ class GRPOScriptArguments(ScriptArguments):
 
     Args:
         reward_funcs (`list[str]`):
-            List of reward functions. Possible values: 'accuracy', 'format'.
+            List of reward functions. Possible values: 'accuracy', 'format', 'medclip'.
     """
 
     reward_funcs: list[str] = field(
-        default_factory=lambda: ["accuracy", "format"],
-        metadata={"help": "List of reward functions. Possible values: 'accuracy', 'format'"},
+        default_factory=lambda: ["accuracy", "format", "medclip"],
+        metadata={"help": "List of reward functions. Possible values: 'accuracy', 'format', 'medclip'"},
     )
-    max_pixels: Optional[int] = field(
+    max_pixels: int | None = field(
         default=12845056,
         metadata={"help": "Maximum number of pixels for the image"},
     )
-    min_pixels: Optional[int] = field(
+    min_pixels: int | None = field(
         default=3136,
         metadata={"help": "Minimum number of pixels for the image"},
     )
-    image_root: Optional[str] = field(
-        default=None,
-        metadata={"help": "Root directory of the image"},
+    image_root: str | None = field(
+        default=".",
+        metadata={"help": "Parent of the dataset folders in the image paths"},
     )
 
-SYSTEM_PROMPT = (
-    "A conversation between User and Assistant. The user asks a question, and the Assistant solves it. The assistant "
-    "first thinks about the reasoning process in the mind and then provides the user with the answer. The reasoning "
-    "process and answer are enclosed within <think> </think> and <answer> </answer> tags, respectively, i.e., "
-    "<think> reasoning process here </think><answer> answer here </answer>"
-)
 
 class LazySupervisedDataset(Dataset):
     def __init__(self, data_path: str, script_args: GRPOScriptArguments):
-        super(LazySupervisedDataset, self).__init__()
         self.script_args = script_args
         self.list_data_dict = []
-
-        if data_path.endswith(".yaml"):
-            with open(data_path, "r") as file:
-                yaml_data = yaml.safe_load(file)
-                datasets = yaml_data.get("datasets")
-                # file should be in the format of:
-                # datasets:
-                #   - json_path: xxxx1.json
-                #     sampling_strategy: first:1000
-                #   - json_path: xxxx2.json
-                #     sampling_strategy: end:3000
-                #   - json_path: xxxx3.json
-                #     sampling_strategy: random:999
-
-                for data in datasets:
-                    json_path = data.get("json_path")
-                    sampling_strategy = data.get("sampling_strategy", "all")
-                    sampling_number = None
-
-                    if json_path.endswith(".jsonl"):
-                        cur_data_dict = []
-                        with open(json_path, "r") as json_file:
-                            for line in json_file:
-                                cur_data_dict.append(json.loads(line.strip()))
-                    elif json_path.endswith(".json"):
-                        with open(json_path, "r") as json_file:
-                            cur_data_dict = json.load(json_file)
-                    else:
-                        raise ValueError(f"Unsupported file type: {json_path}")
-
-                    if ":" in sampling_strategy:
-                        sampling_strategy, sampling_number = sampling_strategy.split(":")
-                        if "%" in sampling_number:
-                            sampling_number = math.ceil(int(sampling_number.split("%")[0]) * len(cur_data_dict) / 100)
-                        else:
-                            sampling_number = int(sampling_number)
-
-                    # Apply the sampling strategy
-                    if sampling_strategy == "first" and sampling_number is not None:
-                        cur_data_dict = cur_data_dict[:sampling_number]
-                    elif sampling_strategy == "end" and sampling_number is not None:
-                        cur_data_dict = cur_data_dict[-sampling_number:]
-                    elif sampling_strategy == "random" and sampling_number is not None:
-                        random.shuffle(cur_data_dict)
-                        cur_data_dict = cur_data_dict[:sampling_number]
-                    print(f"Loaded {len(cur_data_dict)} samples from {json_path}")
-                    self.list_data_dict.extend(cur_data_dict)
+        if data_path.endswith((".yaml", ".yml")):
+            with open(data_path, encoding="utf-8") as file:
+                datasets = yaml.safe_load(file)["datasets"]
         else:
-            raise ValueError(f"Unsupported file type: {data_path}")
+            datasets = [{"json_path": data_path}]
+
+        for data in datasets:
+            json_path = data["json_path"]
+            with open(json_path, encoding="utf-8") as file:
+                if json_path.endswith(".jsonl"):
+                    rows = [json.loads(line) for line in file if line.strip()]
+                elif json_path.endswith(".json"):
+                    rows = json.load(file)
+                else:
+                    raise ValueError(f"Unsupported file type: {json_path}")
+
+            strategy = data.get("sampling_strategy", "all")
+            if strategy != "all":
+                name, count = strategy.split(":")
+                n = math.ceil(int(count[:-1]) * len(rows) / 100) if count.endswith("%") else int(count)
+                if name == "random":
+                    random.shuffle(rows)
+                elif name not in ("first", "end"):
+                    raise ValueError(f"Unknown sampling strategy: {name}")
+                rows = rows[-n:] if name == "end" and n else rows[:n]
+            print(f"Loaded {len(rows)} samples from {json_path}")
+            self.list_data_dict.extend(rows)
 
     def __len__(self):
         return len(self.list_data_dict)
 
     def __getitem__(self, i):
-        # Format into conversation
-        def make_conversation(example):
-            return {
-                "prompt": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": example["problem"]},
-                ],
-            }
-        # FIXME
-        # This is only for Grounding task
-        QUESTION_TEMPLATE = "{Question} First output the thinking process in <think> </think> tags and then output the final answer in <answer> </answer> tags. Output the final answer in JSON format."
-        def make_conversation_image(example):
-            return {
-                "prompt": [
-                    # {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "image"},
-                            {"type": "text", "text": QUESTION_TEMPLATE.format(Question=example["problem"])},
-                        ],
-                    },
-                ],
-            }
-
         example = self.list_data_dict[i]
-        image_root = self.script_args.image_root
-        if 'image' in example:
-            image_path = os.path.join(image_root, example['image'])
-            # In case the image is not found
-            while not os.path.exists(image_path):
-                print(f"Warning: Image {image_path} not found, randomly selecting another image")
-                new_index = random.randint(0, len(self.list_data_dict)-1)
-                example = self.list_data_dict[new_index]
-                image_path = os.path.join(image_root, example['image'])
-            image = Image.open(image_path).convert("RGB")
-        else:
-            image = None
-        
-
+        # Never silently substitute another patient's image when a file is missing.
+        with Image.open(os.path.join(self.script_args.image_root, example["image"])) as opened:
+            image = opened.convert("RGB")
+        question = example["problem"]
         return {
-            'image': image,
-            'problem': example['problem'],
-            'solution': example['solution'],
-            'prompt': make_conversation_image(example)['prompt'] if 'image' in example else make_conversation(example)['prompt'],
+            "image": image,
+            "problem": question,
+            "phrase": example.get("phrase") or question,
+            "solution": example["solution"],
+            "prompt": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image"},
+                        {"type": "text", "text": QUESTION_TEMPLATE.format(Question=question)},
+                    ],
+                }
+            ],
         }
 
-'''
-    If the iou of the bbox predicted by the model and the ground truth is greater than 0.5, the reward is 1.0, otherwise 0.0 .
-    This is a hard reward, maybe the soft reward is better and could be used in the future .
-'''
-
-
-def get_clip_score(images, texts):
-    pass
-
-def medclip_reward(completions, solutions, **kwargs):
-    """
-    Args:
-        completions: list, each is a model output (string or dict)
-        solutions: list of dict, each dict has 'box' and 'text'
-    Returns:
-        rewards: list of float, reward for each solution box (MedCLIP similarity >0: 1.0, else 0.0)
-    """
-    import torch
-    from medclip import MedCLIPModel, MedCLIPVisionModelViT, MedCLIPProcessor
-    from PIL import Image
-
-    # kwargs should provide 'image' (PIL.Image or path)
-    image = kwargs.get('image', None)
-    if image is None:
-        raise ValueError("You must provide the image (PIL.Image or path) via kwargs['image'] for medclip_reward.")
-
-    if isinstance(image, str):
-        image = Image.open(image).convert("RGB")
-
-    # Prepare MedCLIP
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    processor = MedCLIPProcessor()
-    model = MedCLIPModel(vision_cls=MedCLIPVisionModelViT)
-    model.from_pretrained()
-    model = model.to(device)
-    model.eval()
-
-    # Prepare texts for each solution
-    texts = [item['text'] for item in solutions]
-    # Prepare batch
-    inputs = processor(
-        text=texts,
-        images=image,
-        return_tensors="pt",
-        padding=True
-    )
-    inputs = {k: v.to(device) for k, v in inputs.items()}
-
-    with torch.no_grad():
-        outputs = model(**inputs)
-        # outputs['logits']: (batch_size, 1)
-        logits = outputs['logits'].squeeze(-1)  # (batch_size,)
-        # If only one solution, keep as 1d tensor
-        if logits.dim() == 0:
-            logits = logits.unsqueeze(0)
-        # MedCLIP similarity: >0 is positive, <=0 is negative
-        rewards = [1.0 if sim > 0 else 0.0 for sim in logits.cpu().tolist()]
-    return rewards
 
 def iou_reward(completions, solution, **kwargs):
-    def iou(box1, box2):
-        inter_x1 = max(box1[0], box2[0])
-        inter_y1 = max(box1[1], box2[1])
-        inter_x2 = min(box1[2]-1, box2[2]-1)
-        inter_y2 = min(box1[3]-1, box2[3]-1)
-        if inter_x1 < inter_x2 and inter_y1 < inter_y2:
-            inter = (inter_x2-inter_x1+1)*(inter_y2-inter_y1+1)
-        else:
-            inter = 0
-        union = (box1[2]-box1[0])*(box1[3]-box1[1]) + (box2[2]-box2[0])*(box2[3]-box2[1]) - inter
-        return float(inter)/union
-    contents = [completion[0]["content"] for completion in completions]
-    rewards = []
-    current_time = datetime.now().strftime("%d-%H-%M-%S-%f")
-    answer_tag_pattern = r'<answer>(.*?)</answer>'
-    # bbox_pattern = r'\[(\s*-?\d*\.?\d+\s*),\s*(\s*-?\d*\.?\d+\s*),\s*(\s*-?\d*\.?\d+\s*),\s*(\s*-?\d*\.?\d+\s*)\]'
-    bbox_pattern = r'\[(\d+),\s*(\d+),\s*(\d+),\s*(\d+)]'
-    for content, sol in zip(contents, solution):
-        reward = 0.0
-        # Try symbolic verification first
-        try:
-            content_answer_match = re.search(answer_tag_pattern, content, re.DOTALL)
-            if content_answer_match:
-                content_answer = content_answer_match.group(1).strip()
-                bbox_match = re.search(bbox_pattern, content_answer)
-                if bbox_match:
-                    bbox = [int(bbox_match.group(1)), int(bbox_match.group(2)), int(bbox_match.group(3)), int(bbox_match.group(4))]
-                    if iou(bbox, sol) > 0.5:
-                        reward = 1.0
-        except Exception:
-            pass  # Continue to next verification method if this fails
-                
-        rewards.append(reward)
-        if os.getenv("DEBUG_MODE") == "true":
-            log_path = os.getenv("LOG_PATH")
-            # local_rank = int(os.getenv("LOCAL_RANK", 0))
-            with open(log_path, "a") as f:
-                f.write(f"------------- {current_time} Accuracy reward: {reward} -------------\n")
-                f.write(f"Content: {content}\n")
-                f.write(f"Solution: {sol}\n")
-    return rewards
+    return [float(iou(extract_box(c), target) > 0.5) for c, target in zip(completions, solution, strict=True)]
 
 
 def format_reward(completions, **kwargs):
-    """Reward function that checks if the completion has a specific format."""
-    # pattern = r"<think>.*?</think>\s*<answer>.*?</answer>"
-    pattern = r"<think>.*?</think>\s*<answer>.*?\{.*\[\d+,\s*\d+,\s*\d+,\s*\d+\].*\}.*?</answer>"
-    completion_contents = [completion[0]["content"] for completion in completions]
-    matches = [re.fullmatch(pattern, content, re.DOTALL) for content in completion_contents]
-    return [1.0 if match else 0.0 for match in matches]
+    pattern = r"<think>.*?</think>\s*<answer>.*?\{.*?\[.*?\].*?\}.*?</answer>"
+    return [
+        float(bool(re.fullmatch(pattern, completion_text(c), re.DOTALL)) and extract_box(c) is not None)
+        for c in completions
+    ]
 
 
 reward_funcs_registry = {
     "accuracy": iou_reward,
     "format": format_reward,
-    'medclip': medclip_reward,
+    "medclip": medclip_reward,
 }
 
 

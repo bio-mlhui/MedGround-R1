@@ -18,3 +18,16 @@ hostfile
 miccai_generate_Dir
 generate.py
 visualzie.py
+
+# Local experiments and downloaded research data
+logs/
+*.log
+/datasets/
+/checkpoints/
+pretrained/
+*.safetensors
+*.bin
+*.gpg
+*.key
+.env
+.pytest_cache/

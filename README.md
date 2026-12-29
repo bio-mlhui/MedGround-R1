@@ -1,47 +1,83 @@
-## MedGround-R1: Advancing Medical Image Grounding via Spatial-Semantic Rewarded Group Relative Policy Optimization 
-### [`MICCAI'25 Best Paper Shortlist`](https://arxiv.org/abs/2507.02994) | [`BibTeX`](#citing) 
+## MedGround-R1: Advancing Medical Image Grounding via Spatial-Semantic Rewarded Group Relative Policy Optimization
+### [`MICCAI'25 Best Paper Shortlist`](https://arxiv.org/abs/2507.02994) | [`Datasets`](https://huggingface.co/datasets/huihuixu/mgr1-datasets) | [`Checkpoints`](https://huggingface.co/huihuixu/mgr1-ckpts) | [`BibTeX`](#citing)
 
-<p align="center">
-  <img src="title.png" alt="MedGround-R1" width="800"/>
-</p>
+This is the official implementation of MedGround-R1, which incorporates **[GRPO](open-r1-multimodal/src/open_r1/trainer/grpo_trainer.py#L359)** and **[MedCLIP semantic reward](open-r1-multimodal/src/open_r1/medclip_reward.py#L116)**. The paper reports state-of-the-art results on three medical grounding benchmarks without requiring CoT annotations.
 
-This is the official implmentation of MedGround-R1, which incorporates **[GRPO](https://github.com/bio-mlhui/MedGround-R1/blob/ccf28f21f474a60bfcdeb9883a60586a7f3b6c6a/open-r1-multimodal/src/open_r1/trainer/grpo_trainer.py#L359)** and **[ MedCLIP semantic reward](https://github.com/bio-mlhui/MedGround-R1/blob/ccf28f21f474a60bfcdeb9883a60586a7f3b6c6a/open-r1-multimodal/src/open_r1/grpo_rec.py#L236)**. Without any cold start sft or cot annotation, MedGroud-R1 achieves sota on three public medical grounding benchmarks.
-
-## TIMELINE (Updating)
-- [ ] upload checkpoints and logs.
-- [x] 09/24 upload dataset and log for MS-CXR 
-- [x] 09/01 miccai'25 **best paper shortlist** 😊 
-- [x] 08/10 miccai'25 splotlight
-- [x] 07/01 camera ready paper upload to arxiv 
-- [x] 05/10 miccai'25 early accept 
-
-## Announcement
-The author is committed to fully open-access and transparency, all checkpoints will be uploaded before 10/08 holiday. 
+## timeline
+- [x] 2026/12/29 Add training and evaluation scripts for all three datasets
+- [x] 2025/09/24 upload the MS-CXR dataset
+- [x] 2025/09/01 MICCAI'25 **best paper shortlist** 😊
+- [x] 2025/08/10 MICCAI'25 spotlight
+- [x] 2025/07/01 camera-ready paper uploaded to arXiv
+- [x] 2025/05/10 MICCAI'25 early accept
 
 ## Items
-1. Installation for VLM-R1: Our repo is based on VLM-R1, please refer to [vlm-r1](https://github.com/om-ai-lab/VLM-R1) for installation guidance.
-2. Installation for MedCLIP: Please refer to [medclip](https://github.com/RyanWangZf/MedCLIP) for installation guidance. 
 
-3. Training: 
-Using 8 H100 80G:
-```
-cd open-r1-multimodal/src/open-r1
-bash run_grpo_rec.sh
-```
+1. **Installation for VLM-R1**
 
-4. Evaluate:
-```
-python eval/test_rec_r1_med_qwen25.py
-```
+   Our repo is based on [VLM-R1](https://github.com/om-ai-lab/VLM-R1). Run the following commands from the repository root with CUDA, PyTorch and torchvision installed.
 
-5. logs, checkpoints, predictions
+   ```bash
+   python -m pip install transformers==4.49.0 accelerate==1.4.0 qwen-vl-utils==0.0.14 huggingface-hub==0.36.2 pillow
+   export PYTHONPATH="$PWD/open-r1-multimodal/src${PYTHONPATH:+:$PYTHONPATH}"
+   ```
 
-| Backbone| Dataset | mIoU | Acc  | log | ckpt | 
-| :----: | :----: | :----: | :----: | :----: | :----: |
-| Qwen2.5VL-7B | MS-CXR | 79.02 |83.12 | [log](/eval/logs/rec22_results_cxr_test_qwen2_5vl_7b_instruct_r1_450.json) |  |
-| Qwen2.5VL-7B | ChestX-ray8 | 53.12 | 62.18 |  |  |
-| Qwen2.5VL-7B | M3D-RefSeg | 60.10 | 74.66 |  |  |
+2. **Installation for MedCLIP**
 
+   Training downloads the [MedCLIP](https://github.com/RyanWangZf/MedCLIP) ViT weights on first use. To use a local copy, set `MEDCLIP_WEIGHTS` to the path of `pytorch_model.bin`.
+
+3. <a name="datasets"></a>**Datasets**
+
+   Run the commands for your chosen dataset from the repository root.
+
+   [ChestX-ray8](https://huggingface.co/datasets/huihuixu/mgr1-datasets/tree/main/ChestX-ray8) | [Checkpoint](https://huggingface.co/huihuixu/mgr1-ckpts/tree/main/ChestX-ray8)
+
+   ```bash
+   hf download huihuixu/mgr1-datasets --repo-type dataset --include "ChestX-ray8/*" --local-dir datasets
+   ```
+
+   [M3D-RefSeg](https://huggingface.co/datasets/huihuixu/mgr1-datasets/tree/main/M3D-RefSeg) | [Checkpoint](https://huggingface.co/huihuixu/mgr1-ckpts/tree/main/M3D-RefSeg)
+
+   ```bash
+   hf download huihuixu/mgr1-datasets --repo-type dataset --include "M3D-RefSeg/*" --local-dir datasets
+   ```
+
+   [MS-CXR](https://huggingface.co/datasets/huihuixu/mgr1-datasets/tree/main/MS_CXR) | [Checkpoint](https://huggingface.co/huihuixu/mgr1-ckpts/tree/main/MS_CXR)
+
+   Set `MEDRPG_ROOT` to your authorized MedRPG directory containing `data/` and `ln_data/`. The preparation script creates `datasets/MS_CXR/` and requires that this directory does not already exist.
+   ```bash
+   script=$(hf download huihuixu/mgr1-datasets MS_CXR/prepare_ms_cxr.py --repo-type dataset --quiet)
+   python "$script" --src "$MEDRPG_ROOT" --output-root datasets
+   ```
+
+4. **Training**
+
+   The following example uses 4 H100 80 GB GPUs: 
+   ```bash
+   python -m pip install -e ./open-r1-multimodal
+   DATASET=ChestX-ray8 NPROC_PER_NODE=4 bash open-r1-multimodal/run_grpo_rec.sh
+   ```
+
+5. **Evaluation**
+
+   Run the command for the dataset you prepared. The evaluation script downloads the corresponding checkpoint automatically.
+
+   ```bash
+   python test_rec_r1_med_qwen25.py ChestX-ray8
+   python test_rec_r1_med_qwen25.py M3D-RefSeg
+   python test_rec_r1_med_qwen25.py MS_CXR
+   ```
+
+   To evaluate your own model, append `--checkpoint open-r1-multimodal/output/MedGround-R1-ChestX-ray8` to the ChestX-ray8 command.
+
+6. **Results and checkpoints**
+
+
+| Backbone | Dataset | mIoU | Acc | ckpt |
+| :----: | :----: | :----: | :----: | :----: | 
+| Qwen2.5VL-7B | MS-CXR | 79.02 | 83.12 | [Hugging Face](https://huggingface.co/huihuixu/mgr1-ckpts/tree/main/MS_CXR) |
+| Qwen2.5VL-7B | ChestX-ray8 | 53.12 | 62.18 | [Hugging Face](https://huggingface.co/huihuixu/mgr1-ckpts/tree/main/ChestX-ray8) |
+| Qwen2.5VL-7B | M3D-RefSeg | 60.10 | 74.66 | [Hugging Face](https://huggingface.co/huihuixu/mgr1-ckpts/tree/main/M3D-RefSeg) |
 
 ## citing
 ```
@@ -51,8 +87,8 @@ python eval/test_rec_r1_med_qwen25.py
   journal={arXiv preprint arXiv:2507.02994},
   year={2025}
 }
-``` 
+```
 
 ## Acknowledgments
-- Thanks [VLM-R1](https://github.com/om-ai-lab/VLM-R1) for the grpo implementation.
-- Thanks [MedCLIP](https://github.com/RyanWangZf/MedCLIP) for the medclip implementation.
+- Thanks [VLM-R1](https://github.com/om-ai-lab/VLM-R1) for the GRPO implementation.
+- Thanks [MedCLIP](https://github.com/RyanWangZf/MedCLIP) for the MedCLIP implementation.
