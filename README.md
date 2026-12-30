@@ -5,6 +5,10 @@ This is the official implementation of MedGround-R1, which incorporates **[GRPO]
 
 ## timeline
 - [x] 2026/12/29 Add training and evaluation scripts for all three datasets
+- [x] 2026/12/23 Finished an old BIG project
+- [x] 2026/10/01 Gap another year, enrolled into HKU
+- [x] 2025/10/23 Drop from Shanghai AI Lab
+- [x] 2025/10/15 Drop from HKUST
 - [x] 2025/09/24 upload the MS-CXR dataset
 - [x] 2025/09/01 MICCAI'25 **best paper shortlist** 😊
 - [x] 2025/08/10 MICCAI'25 spotlight
